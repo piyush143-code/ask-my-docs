@@ -1,0 +1,5 @@
+google-genai
+numpy
+psycopg[binary]
+pgvector
+pypdf
