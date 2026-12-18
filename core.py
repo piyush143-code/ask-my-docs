@@ -28,7 +28,7 @@ client = genai.Client(http_options=types.HttpOptions(
 ))
 
 rerank_client = genai.Client(http_options=types.HttpOptions(
-    timeout=5_000, retry_options=types.HttpRetryOptions(attempts=1)))
+    timeout=10_000, retry_options=types.HttpRetryOptions(attempts=1)))
 
 pool = ConnectionPool(os.environ["DATABASE_URL"], min_size=1, max_size=5,
 
@@ -43,9 +43,10 @@ If the sources don't contain the answer, say "I don't know".
 Question: {question}"""
 
 def rerank(q, chunks, keep):
+    """Returns (chunks, reranked_flag). Falls back to RRF order on failure."""
     listing = "\n\n".join(f"[{i}] {c['content'][:400]}" for i, c in enumerate(chunks))
-    prompt = f"""Rate how well each passage directly answers the question, from 0 to 10.
-Return only JSON like {{"scores": [7, 0, 3]}}: one score per passage, in the same order.
+    prompt = f"""Below are numbered passages. Pick the {keep} passages that best answer the question,
+most useful first. Return only JSON like {{"best": [12, 3, 7, 0, 5]}} using the passage numbers.
 
 Question: {q}
 
@@ -54,15 +55,30 @@ Question: {q}
         resp = rerank_client.models.generate_content(
             model=RERANK_MODEL, contents=prompt,
             config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json"))
-        scores = json.loads(resp.text)["scores"]
-
-        if len(scores) != len(chunks):
-            raise ValueError("score count mismatch")
+        picked = json.loads(resp.text)["best"]
     except Exception as e:
         log.warning("rerank failed: %r", e)
-        return chunks[:keep], False          # reranker failed: fall back to the RRF order
-    order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
-    return [chunks[i] for i in order[:keep]], True 
+
+        return chunks[:keep], False
+
+    # Validate: keep only real, unique passage numbers
+    seen, order = set(), []
+    for i in picked:
+        if isinstance(i, int) and 0 <= i < len(chunks) and i not in seen:
+            seen.add(i)
+            order.append(i)
+    if not order:
+        log.warning("rerank returned no valid ids: %r", picked)
+        return chunks[:keep], False
+
+    # If it picked fewer than `keep`, top up from the RRF order
+    for i in range(len(chunks)):
+        if len(order) >= keep:
+            break
+
+        if i not in seen:
+            order.append(i)
+    return [chunks[i] for i in order[:keep]], True
 
 def embed_query(q):
     r = client.models.embed_content(
@@ -182,3 +198,6 @@ def answer(q):
                        "rerank": round((t1 - t_r) * 1000),
                        "generation": round((t2 - t1) * 1000)},
     }
+
+import atexit
+atexit.register(pool.close)
