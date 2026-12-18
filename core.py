@@ -22,6 +22,10 @@ client = genai.Client(http_options=types.HttpOptions(
     timeout=15_000,                                        # 15 s per attempt
     retry_options=types.HttpRetryOptions(attempts=2),      # at most 2 tries, then fall back
 ))
+
+rerank_client = genai.Client(http_options=types.HttpOptions(
+    timeout=5_000, retry_options=types.HttpRetryOptions(attempts=1)))
+
 pool = ConnectionPool(os.environ["DATABASE_URL"], min_size=1, max_size=5,
 
                       configure=register_vector, open=True)
@@ -43,7 +47,7 @@ Question: {q}
 
 {listing}"""
     try:
-        resp = client.models.generate_content(
+        resp = rerank_client.models.generate_content(
             model=RERANK_MODEL, contents=prompt,
             config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json"))
         scores = json.loads(resp.text)["scores"]
@@ -51,9 +55,9 @@ Question: {q}
         if len(scores) != len(chunks):
             raise ValueError("score count mismatch")
     except Exception:
-        return chunks[:keep]            # reranker failed: fall back to the RRF order
+        return chunks[:keep], False           # reranker failed: fall back to the RRF order
     order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
-    return [chunks[i] for i in order[:keep]]
+    return [chunks[i] for i in order[:keep]], True 
 
 def embed_query(q):
     r = client.models.embed_content(
@@ -133,14 +137,15 @@ def generate(prompt):
 def answer(q):
     t0 = time.perf_counter()
     chunks, best_sim = retrieve(q)
-    chunks = rerank(q, chunks, TOP_K)
-    t1 = time.perf_counter()
+    t_r = time.perf_counter()
 
-
-    if best_sim < THRESHOLD:     # whole question is out of domain -> skip the LLM
+    if best_sim < THRESHOLD:                                    # out of domain: skip rerank + LLM
         return {"answer": "I couldn't find this in the documents.", "sources": [],
                 "best_vector_sim": round(best_sim, 3),
-                "timings_ms": {"retrieval": round((t1 - t0) * 1000)}}
+                "timings_ms": {"retrieval": round((t_r - t0) * 1000)}}
+
+    chunks, reranked = rerank(q, chunks, TOP_K)
+    t1 = time.perf_counter()
 
     context = "\n\n".join(f"[{i}] (source: {c['source']}, page {c['page']})\n{c['content']}"
                           for i, c in enumerate(chunks, 1))
@@ -152,19 +157,22 @@ def answer(q):
             "degraded": True,
             "sources": [{"ref": i, "source": c["source"], "page": c["page"],
                          "snippet": c["content"][:300]} for i, c in enumerate(chunks, 1)],
-            "timings_ms": {"retrieval": round((t1 - t0) * 1000)},
+            "timings_ms": {"retrieval": round((t_r - t0) * 1000),
+                           "rerank": round((t1 - t_r) * 1000)},
         }
     t2 = time.perf_counter()
 
     return {
         "answer": resp.text,
         "model": model_used,
+        "reranked": reranked,
         "sources": [{"ref": i, "source": c["source"], "page": c["page"],
                      "vector_sim": c["vector_sim"], "vector_rank": c["vector_rank"],
                      "keyword_rank": c["keyword_rank"]} for i, c in enumerate(chunks, 1)],
 
         "usage": {"input_tokens": resp.usage_metadata.prompt_token_count,
                   "output_tokens": resp.usage_metadata.candidates_token_count},
-        "timings_ms": {"retrieval": round((t1 - t0) * 1000),
+        "timings_ms": {"retrieval": round((t_r - t0) * 1000),
+                       "rerank": round((t1 - t_r) * 1000),
                        "generation": round((t2 - t1) * 1000)},
     }
