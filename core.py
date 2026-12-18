@@ -6,6 +6,10 @@ from google import genai
 from google.genai import types
 from google.genai import errors
 import json
+import logging
+
+
+log = logging.getLogger("core")
 
 # ---- Config (env vars, so you can tune without code changes) ----
 MODELS = os.getenv("LLM_MODELS", "gemini-3.8-flash").split(",")   # comma-separated fallback list
@@ -54,8 +58,9 @@ Question: {q}
 
         if len(scores) != len(chunks):
             raise ValueError("score count mismatch")
-    except Exception:
-        return chunks[:keep], False           # reranker failed: fall back to the RRF order
+    except Exception as e:
+        log.warning("rerank failed: %r", e)
+        return chunks[:keep], False          # reranker failed: fall back to the RRF order
     order = sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
     return [chunks[i] for i in order[:keep]], True 
 
@@ -128,6 +133,7 @@ def generate(prompt):
             _down_until.pop(model, None)          # success: close the breaker
             return resp, model
         except Exception as e:
+            log.warning("model %s failed: %r", model, e)
             last_err = e
             if not is_transient(e):
                 raise
