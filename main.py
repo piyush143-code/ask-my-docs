@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 from core import answer, pool
+import os
 
 @asynccontextmanager
 async def lifespan(app):
@@ -20,3 +21,7 @@ def health():
 @app.post("/ask")
 def ask(req: AskRequest):
     return answer(req.question)
+
+@app.get("/version")
+def version():
+    return {"commit": os.getenv("RENDER_GIT_COMMIT", "local")}
