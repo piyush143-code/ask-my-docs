@@ -15,6 +15,8 @@ CANDIDATES = 50                      # how many each search returns before fusio
 THRESHOLD = float(os.getenv("THRESHOLD", 0.55))
 RERANK_POOL = 40
 RERANK_MODEL = os.getenv("RERANK_MODEL", "gemini-3.1-flash-lite")
+_down_until = {}          # model -> time until which we skip it
+COOLDOWN_S = 60
 
 client = genai.Client(http_options=types.HttpOptions(
     timeout=15_000,                                        # 15 s per attempt
@@ -110,18 +112,22 @@ def is_transient(e):
     return isinstance(e, errors.ServerError) or (isinstance(e, errors.ClientError) and e.code == 429)
 
 def generate(prompt):
+    now = time.time()
+    healthy = [m for m in MODELS if _down_until.get(m, 0) <= now] or MODELS   # if all are "down", try anyway
     last_err = None
-    for model in MODELS:
+    for model in healthy:
         cfg = types.GenerateContentConfig(temperature=0)
         if "lite" not in model:
             cfg.thinking_config = types.ThinkingConfig(thinking_level="low")
         try:
             resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
+            _down_until.pop(model, None)          # success: close the breaker
             return resp, model
         except Exception as e:
             last_err = e
-            if not is_transient(e):   # a 400 will fail on every model, so don't keep trying
+            if not is_transient(e):
                 raise
+            _down_until[model] = time.time() + COOLDOWN_S   # open the breaker for 60 s
     raise last_err
 
 def answer(q):
