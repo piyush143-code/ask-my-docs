@@ -1,5 +1,7 @@
 google-genai
 numpy
-psycopg[binary]
+psycopg[binary,pool]
 pgvector
 pypdf
+fastapi
+uvicorn[standard]

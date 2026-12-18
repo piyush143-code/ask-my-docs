@@ -6,6 +6,7 @@ from pgvector.psycopg import register_vector
 from pypdf import PdfReader
 from google import genai
 from google.genai import types
+import re
 
 client = genai.Client()
 
@@ -18,14 +19,18 @@ def embed(texts, task):
     M = np.array([e.values for e in r.embeddings])
     return M / np.linalg.norm(M, axis=1, keepdims=True)    # normalize once, at write time
 
-def chunk_words(text, size=200, overlap=40):
-    words = text.split()
-    chunks, step = [], size - overlap
-    for start in range(0, len(words), step):
-        piece = words[start:start + size]
-        if len(piece) < 20 and chunks:      # skip tiny leftover tails
-            break
-        chunks.append(" ".join(piece))
+import re
+
+def chunk_sentences(text, max_words=60):
+    sents = re.split(r'(?<=[.?!])\s+', text)          # split after . ? or !
+    chunks, cur = [], []
+    for s in sents:
+        if cur and len(" ".join(cur + [s]).split()) > max_words:
+            chunks.append(" ".join(cur))
+            cur = []
+        cur.append(s)
+    if cur:
+        chunks.append(" ".join(cur))
     return chunks
 
 
@@ -39,7 +44,7 @@ rows = []
 for pdf in Path("data").glob("*.pdf"):
     for page_no, page in enumerate(PdfReader(pdf).pages, start=1):
         text = clean(page.extract_text() or "")
-        for i, chunk in enumerate(chunk_words(text)):
+        for i, chunk in enumerate(chunk_sentences(text)):
             h = hashlib.sha256(chunk.encode()).hexdigest()
             rows.append((pdf.name, page_no, i, chunk, h))
 print(f"{len(rows)} chunks extracted")
